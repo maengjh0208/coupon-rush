@@ -22,8 +22,6 @@
 | 4 | 동시 요청에서 재고보다 많이 발급된다 | 완료 ([04](specs_plans/04-over-issue-for-update.md)) |
 | 5 | 같은 사용자가 쿠폰을 두 장 이상 받는다 | 완료 ([05](specs_plans/05-duplicate-issue-unique.md)) |
 | 6 | FOR UPDATE는 락을 쥔 채 왕복 3번(SELECT → UPDATE → INSERT) + COMMIT을 해서, 락 보유 시간이 처리량 상한을 정한다 ([04](specs_plans/04-over-issue-for-update.md), [05](specs_plans/05-duplicate-issue-unique.md) 참고) | 완료 ([06](specs_plans/06-conditional-update.md)) |
-| 16 | 같은 조건에서 저부하(RATE 100~500) p99가 실행마다 크게 흔들려 꼬리 지연을 비교할 수 없다 (RATE 100 p99 14~581ms, [05](specs_plans/05-duplicate-issue-unique.md) 참고) | 대기 |
-| 18 | 같은 코드·조건이라도 측정한 날(시각)이 다르면 포화 처리량이 크게 다르다 (05 코드 RATE 1000: 11-05 708 → 11-06 612, 같은 날에도 06 코드 546 → 608, [06](specs_plans/06-conditional-update.md) 참고) | 대기 |
 
 ## 3단계: DB가 병목이라면
 
@@ -34,21 +32,16 @@
 | 20 | 재고를 Redis로 옮긴 뒤 처리량 상한을 다시 app CPU가 정한다. 2워커 / `cpus: 2`에서 약 1450 req/s, app CPU 200% 포화, postgres 60~70% (요청당 app CPU 약 1.4ms, [07](specs_plans/07-hot-row.md) 참고) | 완료 ([20](specs_plans/20-early-sold-out-reject.md), 매진이면 DB 전에 Redis GET으로 거절, 포화 처리량 약 +33%) |
 | 8 | 재고를 Redis로 옮기면 Redis와 DB의 상태가 어긋날 수 있다 (DECR 후 app 장애·COMMIT 실패로 재고 유실, Redis 재시작·오래된 스냅샷 복구·failover로 재고 값이 사라지거나 과거로 돌아감) | 완료 ([08](specs_plans/08-redis-db-divergence.md), DB 조건부 UPDATE를 최종 방어선으로) |
 | 21 | Redis가 재시작되면 재시작 후 첫 요청이 500으로 실패한다. app 연결 풀에 남은 끊긴 연결을 그대로 써서 `redis.exceptions.ConnectionError: Connection closed by server`가 난다. DECR 전에 실패해서 재고는 어긋나지 않는다 (11-18 문제 8 kill 재현에서 2회 확인) | 완료 ([21](specs_plans/21-redis-restart-stale-connection.md), 고치지 않기로 결정: DECR 재시도는 이중 차감 위험) |
-| 22 | DB를 최종 방어선으로 두면(문제 8) 발급에 성공하는 모든 요청이 다시 쿠폰 row의 행 락을 지나간다. 수량이 요청 수보다 크면 Redis가 걸러내는 요청이 없어서 처리량이 hot row 상한으로 돌아간다 (RATE 2000, 수량 100000, 2워커 / `cpus: 2`: 07 C의 약 1450에서 약 770 req/s로 떨어짐, app·postgres CPU 여유) | 대기 |
+| 22 | DB를 최종 방어선으로 두면(문제 8) 발급에 성공하는 모든 요청이 다시 쿠폰 row의 행 락을 지나간다. 수량이 요청 수보다 크면 Redis가 걸러내는 요청이 없어서 처리량이 hot row 상한으로 돌아간다 (RATE 2000, 수량 100000, 2워커 / `cpus: 2`: 07 C의 약 1450에서 약 770 req/s로 떨어짐, app·postgres CPU 여유) | 진행 ([22](specs_plans/22-hot-row-winners.md)) |
 | 23 | Redis 재고 키가 사라지면(지속성 없이 재시작, eviction, 실수 삭제) 쿠폰이 영원히 SOLD_OUT이 된다. 키가 없는 상태에서 `DECR`하면 -1이 되고 보상 `INCR`로 0이 되어 굳는다. DB에서 재고를 다시 채우는 경로가 없다 (fail closed라 초과 발급은 없지만 판매가 멈춘다, [08](specs_plans/08-redis-db-divergence.md) 참고) | 완료 ([23](specs_plans/23-redis-stock-key-refill.md), 키가 없으면 DB에서 SET NX로 다시 채움) |
 | 19 | 없는 쿠폰 id로 요청하면 `DECR`이 Redis에 `coupon:{id}:stock` 키를 새로 만들고 남긴다. 임의의 id로 요청하면 쓰레기 키가 제한 없이 쌓인다 ([07](specs_plans/07-hot-row.md) 참고) | 완료 ([07](specs_plans/07-hot-row.md), DECR 전에 쿠폰 존재 확인) |
 
-## 4단계: 동기 처리의 한계
+## 제거한 문제 (11-30)
 
-| # | 문제 | 상태 |
-|---|---|---|
-| 9 | 오픈 시각에 요청이 몰리면 동기 처리로는 응답 지연·실패가 커진다 (측정으로 확인 필요) | 대기 |
-| 10 | 처리 중 실패하면 발급이 유실되거나, 재시도하면 중복 처리된다 | 대기 |
-| 11 | 계속 실패하는 요청이 처리 흐름을 막는다 | 대기 |
+측정에서 나온 게 아니라 처음 로드맵에서 답을 정해 두고 쓴 문제들이다. 실제로 생기면 그때 새 번호로 다시 추가한다.
 
-## 5단계: 운영
-
-| # | 문제 | 상태 |
-|---|---|---|
-| 12 | 시스템 내부에서 무슨 일이 일어나는지 볼 수단이 없다 | 대기 |
-| 13 | 로컬 측정 결과가 실제 분리된 환경에서도 유효한지 모른다 | 대기 |
+- 9 (몰리면 동기 처리로 느려짐): 넘기기로 함. 몰림 때 지연이 커지는 증상은 20 RATE 3000에서 이미 보였다 (p95 2.4s, max 14~18s)
+- 10, 11 (처리 중 유실·중복, 계속 실패하는 요청): 큐를 도입해야 생기는 문제다
+- 12 (내부를 볼 수단이 없음): 지금까지 py-spy, docker stats, pg_stat_activity로 병목을 찾았다. 진단이 막히면 그때 추가한다
+- 13 (로컬 측정이 분리된 환경에서도 유효한지): 측정 원칙에서 이미 로컬 수치는 상대 비교로만 쓴다
+- 16, 18 (실행마다·날마다 측정값이 흔들림): 같은 날 전후 비교로 대응하고 있다. 비교가 실제로 막히면 그때 추가한다
