@@ -103,7 +103,7 @@ class IssueRequest(BaseModel):
 
 @app.post(
     "/coupons/{coupon_id}/issue",
-    status_code=201,
+    status_code=202,
 )
 async def issue_coupon(
     coupon_id: int,

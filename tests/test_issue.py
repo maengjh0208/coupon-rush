@@ -10,9 +10,9 @@ from coupon_rush.tables import coupon_issue
 pytestmark = pytest.mark.anyio
 
 
-async def test_issue_coupon_returns_201(client, coupon_id):
+async def test_issue_coupon_returns_202(client, coupon_id):
     response = await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1})
-    assert response.status_code == 201
+    assert response.status_code == 202
 
 
 async def test_issue_creates_issue_row(client, test_engine, coupon_id):
@@ -94,7 +94,7 @@ async def test_returns_sold_out_when_redis_stock_is_zero(client, redis, create_c
 async def test_returns_sold_out_when_redis_stock_is_stale(client, redis, create_coupon):
     coupon_id = await create_coupon(total_quantity=1)
     first = await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1})
-    assert first.status_code == 201
+    assert first.status_code == 202
 
     key = redis_stock_key(coupon_id)
     await redis.set(key, 1)  # 오래된 스냅샷 복구 흉내
@@ -124,7 +124,7 @@ async def test_issues_when_redis_stock_key_is_missing(client, redis, coupon_id):
     await redis.delete(redis_stock_key(coupon_id))  # 키 유실
 
     response = await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1})
-    assert response.status_code == 201
+    assert response.status_code == 202
 
 
 async def test_refills_missing_stock_key_from_db(client, redis, create_coupon):

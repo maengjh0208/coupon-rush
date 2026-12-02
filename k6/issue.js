@@ -22,5 +22,5 @@ export default function () {
         JSON.stringify({user_id: exec.scenario.iterationInTest}),
         {headers: {'Content-Type': 'application/json'}},
     );
-    check(res, {'status is 201': (r) => r.status === 201});
+    check(res, {'status is 202': (r) => r.status === 202});
 }

@@ -36,6 +36,12 @@
 | 23 | Redis 재고 키가 사라지면(지속성 없이 재시작, eviction, 실수 삭제) 쿠폰이 영원히 SOLD_OUT이 된다. 키가 없는 상태에서 `DECR`하면 -1이 되고 보상 `INCR`로 0이 되어 굳는다. DB에서 재고를 다시 채우는 경로가 없다 (fail closed라 초과 발급은 없지만 판매가 멈춘다, [08](specs_plans/08-redis-db-divergence.md) 참고) | 완료 ([23](specs_plans/23-redis-stock-key-refill.md), 키가 없으면 DB에서 SET NX로 다시 채움) |
 | 19 | 없는 쿠폰 id로 요청하면 `DECR`이 Redis에 `coupon:{id}:stock` 키를 새로 만들고 남긴다. 임의의 id로 요청하면 쓰레기 키가 제한 없이 쌓인다 ([07](specs_plans/07-hot-row.md) 참고) | 완료 ([07](specs_plans/07-hot-row.md), DECR 전에 쿠폰 존재 확인) |
 
+## 4단계: 실무 도구
+
+| # | 문제 | 상태 |
+|---|---|---|
+| 24 | 큐를 DB 테이블로만 구현해 봐서, 실무에서 흔히 쓰는 전용 메시지 브로커(RabbitMQ, Kafka)의 사용법과 그 도구가 왜 필요한지를 모른다 ([22](specs_plans/22-hot-row-winners.md) 참고) | 대기 |
+
 ## 제거한 문제 (11-30)
 
 측정에서 나온 게 아니라 처음 로드맵에서 답을 정해 두고 쓴 문제들이다. 실제로 생기면 그때 새 번호로 다시 추가한다.

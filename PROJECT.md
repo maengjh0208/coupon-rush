@@ -24,7 +24,7 @@ FastAPI 기반 선착순 쿠폰 발급 시스템. 동시성 제어 방식을 단
 
 | 메서드 | 경로 | 응답 |
 |---|---|---|
-| POST | `/coupons/{id}/issue` 바디 `{user_id}` | 201 성공 / 404 쿠폰 없음 / 409 + `code`(`NOT_STARTED`, `SOLD_OUT`, `ALREADY_ISSUED`) |
+| POST | `/coupons/{id}/issue` 바디 `{user_id}` | 202 접수 (발급 여부는 워커가 처리한 뒤 정해진다, [22](docs/specs_plans/22-hot-row-winners.md)) / 404 쿠폰 없음 / 409 + `code`(`NOT_STARTED`, `SOLD_OUT`, `ALREADY_ISSUED`) |
 | GET | `/users/{user_id}/issues` | 사용자의 발급 내역 |
 
 쿠폰 생성 API는 두지 않는다. 측정마다 초기화·시드 스크립트로 데이터를 준비한다.
