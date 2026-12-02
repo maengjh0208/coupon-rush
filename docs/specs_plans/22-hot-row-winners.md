@@ -106,6 +106,17 @@ UPDATE와 INSERT를 `WITH decremented AS (UPDATE ... RETURNING id) INSERT ... SE
 - 재고 키를 다시 채우는 로직(23)은 DB의 `total - issued`를 읽는다. 큐를 쓰면 `issued`가 접수보다 늦게 따라온다. 키를 다시 채우면 재고가 실제보다 많게 잡혀서 202를 더 내준다. 초과 발급은 워커가 막지만, 그 결과 "접수했는데 `sold_out`"이 늘어난다. 다시 채우는 기준을 접수 건수로 바꿔야 하는지 구현할 때 정한다.
 - 워커가 COMMIT한 뒤 상태를 갱신하기 전에 죽는 경우: 같은 트랜잭션에서 상태도 갱신하고, 중복은 `coupon_issue`의 UNIQUE 제약이 막는다.
 
+### 결정: `issue_request` 테이블 (12-02)
+
+| 항목 | 결정 | 이유 |
+|---|---|---|
+| 테이블 | `coupon_issue`와 별도로 `issue_request`를 둔다 | `coupon_issue`는 "발급된 쿠폰"의 뜻을 유지한다. status를 섞으면 기존 쿼리(발급 내역, bench count, 테스트) 전부에 조건을 붙여야 한다 |
+| 처리 순서 | `id` (Identity) 순서 | 같은 시각에 들어온 요청끼리도 순서가 정해진다 |
+| 중복 | UNIQUE(coupon_id, user_id) | 접수 시점에 동기로 막는다. `ALREADY_ISSUED`는 계속 409로 바로 응답한다 |
+| status | Text + CHECK (`pending` / `issued` / `sold_out`) | ENUM은 값을 추가할 때 `ALTER TYPE`이 필요하다 |
+| FK → coupon | 유지 | 접수 INSERT마다 coupon row에 `FOR KEY SHARE`가 걸린다. 하지만 바로 COMMIT하고, 워커의 `NO KEY UPDATE`와 충돌하지 않는다. 무결성을 측정 없이 버리지 않는다. 벤치마크에서 경합이 보이면 그때 다시 본다 |
+| 미룬 것 | 워커용 partial index, `processed_at`, 재시도 횟수 | 배치 처리와 실패 처리 단계에서 필요해지면 추가한다 |
+
 ## 알게 된 것
 
 - 락 구간에서 비싼 것은 네트워크 왕복 자체보다 **app이 다음 명령을 보낼 때까지 기다리는 시간**이다. 부하가 걸리면 이벤트 루프에서 차례를 기다려야 해서, DB는 그동안 락을 쥔 채 논다. COMMIT 왕복까지 없애야(autocommit) 효과가 났다. 왕복을 하나만 줄이면(2a) 효과가 거의 없었다.

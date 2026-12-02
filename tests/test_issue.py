@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from coupon_rush.main import redis_stock_key
-from coupon_rush.tables import coupon_issue
+from coupon_rush.tables import coupon_issue, issue_request
 
 pytestmark = pytest.mark.anyio
 
@@ -137,3 +137,13 @@ async def test_refills_missing_stock_key_from_db(client, redis, create_coupon):
     await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 2})
 
     assert int(await redis.get(key)) == 8  # 10 - 1(기존 발급)로 채운 뒤 DECR 해서 8이 나와야 함
+
+
+async def test_issue_creates_pending_request(client, test_engine, coupon_id):
+    await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 7})
+
+    async with test_engine.connect() as conn:
+        result = await conn.execute(select(issue_request.c.coupon_id, issue_request.c.user_id, issue_request.c.status))
+        rows = result.all()
+
+    assert rows == [(coupon_id, 7, "pending")]

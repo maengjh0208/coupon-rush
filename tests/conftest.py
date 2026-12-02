@@ -44,7 +44,7 @@ async def redis():
 @pytest.fixture
 async def client(test_engine, redis):
     async with test_engine.begin() as conn:
-        await conn.execute(text("TRUNCATE coupon_issue, coupon RESTART IDENTITY CASCADE"))
+        await conn.execute(text("TRUNCATE coupon_issue, coupon, issue_request RESTART IDENTITY CASCADE"))
 
     async def override_get_conn():
         async with test_engine.begin() as conn:

@@ -11,7 +11,7 @@ from sqlalchemy import exists, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from coupon_rush.tables import coupon, coupon_issue
+from coupon_rush.tables import coupon, coupon_issue, issue_request
 
 
 @asynccontextmanager
@@ -156,5 +156,6 @@ async def issue_coupon(
 
         try:
             await conn.execute(insert(coupon_issue).values(coupon_id=coupon_id, user_id=body.user_id))
+            await conn.execute(insert(issue_request).values(coupon_id=coupon_id, user_id=body.user_id))
         except IntegrityError as e:
             raise DuplicateCouponIssue() from e
