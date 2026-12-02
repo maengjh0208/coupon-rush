@@ -147,3 +147,22 @@ async def test_issue_creates_pending_request(client, test_engine, coupon_id):
         rows = result.all()
 
     assert rows == [(coupon_id, 7, "pending")]
+
+
+async def test_issue_status_returns_not_found_when_user_has_not_requested(client, coupon_id):
+    user_id = 7
+    other_user_id = 1
+    await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": user_id})
+
+    response = await client.get(f"/users/{other_user_id}/coupons/{coupon_id}/issue-request")
+    assert response.status_code == 404
+    assert response.json() == {"code": "ISSUE_REQUEST_NOT_FOUND"}
+
+
+async def test_issue_status_is_pending_after_request(client, coupon_id):
+    user_id = 7
+    await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": user_id})
+
+    response = await client.get(f"/users/{user_id}/coupons/{coupon_id}/issue-request")
+    assert response.status_code == 200
+    assert response.json() == {"status": "pending"}

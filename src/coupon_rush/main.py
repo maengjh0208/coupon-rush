@@ -46,6 +46,11 @@ class CouponNotFound(AppError):
     code = "COUPON_NOT_FOUND"
 
 
+class IssueRequestNotFound(AppError):
+    status_code = 404
+    code = "ISSUE_REQUEST_NOT_FOUND"
+
+
 class CouponSoldOut(AppError):
     status_code = 409
     code = "SOLD_OUT"
@@ -159,3 +164,22 @@ async def issue_coupon(
             await conn.execute(insert(issue_request).values(coupon_id=coupon_id, user_id=body.user_id))
         except IntegrityError as e:
             raise DuplicateCouponIssue() from e
+
+
+@app.get(
+    "/users/{user_id}/coupons/{coupon_id}/issue-request",
+    status_code=200,
+)
+async def get_coupon_issue_request(
+    user_id: int,
+    coupon_id: int,
+    conn: Annotated[AsyncConnection, Depends(get_conn)],
+):
+    result = await conn.execute(
+        select(issue_request.c.status).where(issue_request.c.user_id == user_id, issue_request.c.coupon_id == coupon_id)
+    )
+    status = result.scalar_one_or_none()
+    if status is None:
+        raise IssueRequestNotFound()
+
+    return {"status": status}
