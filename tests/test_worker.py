@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import insert, select
 
-from coupon_rush.tables import issue_request
+from coupon_rush.tables import coupon_issue, issue_request
 from coupon_rush.worker import process_pending
 
 pytestmark = pytest.mark.anyio
@@ -30,3 +30,17 @@ async def test_process_pending_marks_request_issued(test_engine, coupon_id):
 async def test_process_pending_does_nothing_when_no_pending(test_engine, coupon_id):
     async with test_engine.begin() as conn:
         await process_pending(conn)
+
+
+async def test_process_pending_creates_issue_row(test_engine, coupon_id):
+    user_id = 7
+    async with test_engine.begin() as conn:
+        await conn.execute(insert(issue_request).values(coupon_id=coupon_id, user_id=user_id))
+
+    async with test_engine.begin() as conn:
+        await process_pending(conn)
+
+    async with test_engine.connect() as conn:
+        rows = (await conn.execute(select(coupon_issue.c.coupon_id, coupon_issue.c.user_id))).all()
+
+    assert rows == [(coupon_id, user_id)]
