@@ -1,7 +1,7 @@
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from coupon_rush.tables import coupon_issue, issue_request
+from coupon_rush.tables import coupon, coupon_issue, issue_request
 
 
 async def process_pending(conn: AsyncConnection) -> None:
@@ -20,6 +20,15 @@ async def process_pending(conn: AsyncConnection) -> None:
     if request is None:
         return
 
-    await conn.execute(insert(coupon_issue).values(coupon_id=request.coupon_id, user_id=request.user_id))
+    updated_coupon = await conn.execute(
+        update(coupon)
+        .where(coupon.c.id == request.coupon_id, coupon.c.total_quantity > coupon.c.issued_quantity)
+        .values(issued_quantity=coupon.c.issued_quantity + 1)
+    )
 
+    if updated_coupon.rowcount == 0:
+        await conn.execute(update(issue_request).where(issue_request.c.id == request.id).values(status="sold_out"))
+        return
+
+    await conn.execute(insert(coupon_issue).values(coupon_id=request.coupon_id, user_id=request.user_id))
     await conn.execute(update(issue_request).where(issue_request.c.id == request.id).values(status="issued"))
