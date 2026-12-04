@@ -7,11 +7,11 @@ import redis.asyncio as aioredis
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import exists, func, insert, select, update
+from sqlalchemy import exists, func, insert, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from coupon_rush.tables import coupon, coupon_issue, issue_request
+from coupon_rush.tables import coupon, issue_request
 
 
 @asynccontextmanager
@@ -125,7 +125,6 @@ async def issue_coupon(
     result = await conn.execute(
         select(
             coupon.c.total_quantity,
-            coupon.c.issued_quantity,
             (coupon.c.starts_at <= func.now()).label("started"),
         ).where(coupon.c.id == coupon_id)
     )
@@ -136,31 +135,28 @@ async def issue_coupon(
         raise CouponNotStarted()
 
     if stock is None:
-        await redis.set(key, coupon_row.total_quantity - coupon_row.issued_quantity, nx=True)
+        request_count = (
+            await conn.execute(
+                select(func.count())
+                .select_from(issue_request)
+                .where(  # sold_out은 재고를 쓰지 않았으므로 제외
+                    issue_request.c.coupon_id == coupon_id, issue_request.c.status != "sold_out"
+                )
+            )
+        ).scalar_one()
+        await redis.set(key, coupon_row.total_quantity - request_count, nx=True)
 
-    # 빠른 거절용 (락 전에 대부분의 중복을 걸러냄). 동시 중복의 최종 방어는 UNIQUE 제약
-    already_issued = (
+    already_requested = (
         await conn.execute(
-            select(exists().where(coupon_issue.c.coupon_id == coupon_id, coupon_issue.c.user_id == body.user_id))
+            select(exists().where(issue_request.c.coupon_id == coupon_id, issue_request.c.user_id == body.user_id))
         )
     ).scalar_one()
-
-    if already_issued:
+    if already_requested:
         raise DuplicateCouponIssue()
 
-    # 쿠폰 재고 차감 및 쿠폰 발급
+    # Redis 재고 예약 후 접수
     async with reserve_stock(redis, key):
-        # UPDATE를 INSERT보다 먼저: INSERT가 먼저면 FK 검사의 KEY SHARE가 hot row에 몰려 MultiXact 경합
-        result = await conn.execute(
-            update(coupon)
-            .where(coupon.c.id == coupon_id, coupon.c.total_quantity > coupon.c.issued_quantity)
-            .values(issued_quantity=coupon.c.issued_quantity + 1)
-        )
-        if result.rowcount == 0:
-            raise CouponSoldOut()
-
         try:
-            await conn.execute(insert(coupon_issue).values(coupon_id=coupon_id, user_id=body.user_id))
             await conn.execute(insert(issue_request).values(coupon_id=coupon_id, user_id=body.user_id))
         except IntegrityError as e:
             raise DuplicateCouponIssue() from e

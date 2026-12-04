@@ -5,7 +5,8 @@ import pytest
 from sqlalchemy import func, select
 
 from coupon_rush.main import redis_stock_key
-from coupon_rush.tables import coupon_issue, issue_request
+from coupon_rush.tables import issue_request
+from coupon_rush.worker import process_pending
 
 pytestmark = pytest.mark.anyio
 
@@ -13,16 +14,6 @@ pytestmark = pytest.mark.anyio
 async def test_issue_coupon_returns_202(client, coupon_id):
     response = await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1})
     assert response.status_code == 202
-
-
-async def test_issue_creates_issue_row(client, test_engine, coupon_id):
-    # 실행
-    await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 7})
-
-    # 검증: 어떤 쿠폰이 누구에게 발급됐는가
-    async with test_engine.connect() as conn:
-        rows = (await conn.execute(select(coupon_issue.c.coupon_id, coupon_issue.c.user_id))).all()
-    assert rows == [(coupon_id, 7)]
 
 
 async def test_returns_sold_out_when_quantity_exhausted(client, create_coupon):
@@ -44,9 +35,9 @@ async def test_concurrent_requests_do_not_exceed_quantity(client, test_engine, c
     )
 
     async with test_engine.connect() as conn:
-        issued_rows = (await conn.execute(select(func.count()).select_from(coupon_issue))).scalar_one()
+        accepted_rows = (await conn.execute(select(func.count()).select_from(issue_request))).scalar_one()
 
-    assert issued_rows == total_quantity
+    assert accepted_rows == total_quantity
 
 
 async def test_returns_already_issued_when_user_requests_twice(client, coupon_id):
@@ -63,15 +54,15 @@ async def test_concurrent_requests_from_same_user_issue_only_once(client, test_e
     await asyncio.gather(*(client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1}) for _ in range(10)))
 
     async with test_engine.connect() as conn:
-        issued_rows = (
+        accepted_rows = (
             await conn.execute(
                 select(func.count())
-                .select_from(coupon_issue)
-                .where(coupon_issue.c.user_id == 1, coupon_issue.c.coupon_id == coupon_id)
+                .select_from(issue_request)
+                .where(issue_request.c.user_id == 1, issue_request.c.coupon_id == coupon_id)
             )
         ).scalar_one()
 
-    assert issued_rows == 1
+    assert accepted_rows == 1
 
 
 async def test_returns_not_found_when_coupon_does_not_exist(client):
@@ -91,18 +82,20 @@ async def test_returns_sold_out_when_redis_stock_is_zero(client, redis, create_c
     assert response.json() == {"code": "SOLD_OUT"}
 
 
-async def test_returns_sold_out_when_redis_stock_is_stale(client, redis, create_coupon):
+async def test_worker_marks_sold_out_when_redis_stock_is_stale(client, test_engine, redis, create_coupon):
     coupon_id = await create_coupon(total_quantity=1)
-    first = await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1})
-    assert first.status_code == 202
-
-    key = redis_stock_key(coupon_id)
-    await redis.set(key, 1)  # 오래된 스냅샷 복구 흉내
+    await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 1})
+    await redis.set(redis_stock_key(coupon_id), 1)  # 오래된 스냅샷 복구 흉내
 
     response = await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 2})
-    assert response.status_code == 409
-    assert response.json() == {"code": "SOLD_OUT"}
-    assert int(await redis.get(key)) == 0
+    assert response.status_code == 202  # Redis를 믿고 접수함
+
+    for _ in range(2):
+        async with test_engine.begin() as conn:
+            await process_pending(conn)
+
+    response = await client.get(f"/users/2/coupons/{coupon_id}/issue-request")
+    assert response.json() == {"status": "sold_out"}
 
 
 async def test_returns_not_started_before_starts_at(client, create_coupon):
@@ -136,7 +129,7 @@ async def test_refills_missing_stock_key_from_db(client, redis, create_coupon):
 
     await client.post(f"/coupons/{coupon_id}/issue", json={"user_id": 2})
 
-    assert int(await redis.get(key)) == 8  # 10 - 1(기존 발급)로 채운 뒤 DECR 해서 8이 나와야 함
+    assert int(await redis.get(key)) == 8  # 10 - 1(기존 접수)로 채운 뒤 DECR 해서 8이 나와야 함
 
 
 async def test_issue_creates_pending_request(client, test_engine, coupon_id):

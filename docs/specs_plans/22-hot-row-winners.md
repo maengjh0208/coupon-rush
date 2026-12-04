@@ -117,6 +117,19 @@ UPDATE와 INSERT를 `WITH decremented AS (UPDATE ... RETURNING id) INSERT ... SE
 | FK → coupon | 유지 | 접수 INSERT마다 coupon row에 `FOR KEY SHARE`가 걸린다. 하지만 바로 COMMIT하고, 워커의 `NO KEY UPDATE`와 충돌하지 않는다. 무결성을 측정 없이 버리지 않는다. 벤치마크에서 경합이 보이면 그때 다시 본다 |
 | 미룬 것 | 워커용 partial index, `processed_at`, 재시도 횟수 | 배치 처리와 실패 처리 단계에서 필요해지면 추가한다 |
 
+### 결정: 재고 키를 다시 채우는 기준은 접수 건수 (12-03)
+
+POST에서 동기 발급을 걷어내면 `issued_quantity`가 접수보다 늦게 올라간다. 23의 기준(`total - issued_quantity`)으로 다시 채우면 pending 건수만큼 재고가 많게 잡혀서, 202를 더 내주고 그만큼 `sold_out`이 생긴다.
+
+| 방식 | 판단 |
+|---|---|
+| **A. `total - count(issue_request WHERE status != 'sold_out')`** | **채택.** 접수된 건과 발급된 건을 모두 뺀다. 드문 경로(키가 없을 때)에서 COUNT가 하나 늘어난다 |
+| B. 그대로 (`total - issued_quantity`) | 코드는 변하지 않지만 "접수 후 `sold_out`"이 늘어나서 202의 약속이 약해진다 |
+
+함께 바뀌는 것:
+- POST의 중복 빠른 거절이 확인하는 대상: `coupon_issue` → `issue_request`. 에러 코드 `ALREADY_ISSUED`는 클라이언트 계약이라 유지한다.
+- 초과 발급의 최종 방어선이 POST의 조건부 UPDATE에서 워커의 조건부 UPDATE로 옮겨간다. Redis가 틀리면 POST는 202로 접수하고, 워커가 `sold_out`으로 처리한다.
+
 ## 알게 된 것
 
 - 락 구간에서 비싼 것은 네트워크 왕복 자체보다 **app이 다음 명령을 보낼 때까지 기다리는 시간**이다. 부하가 걸리면 이벤트 루프에서 차례를 기다려야 해서, DB는 그동안 락을 쥔 채 논다. COMMIT 왕복까지 없애야(autocommit) 효과가 났다. 왕복을 하나만 줄이면(2a) 효과가 거의 없었다.

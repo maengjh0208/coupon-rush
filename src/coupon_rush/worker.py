@@ -20,6 +20,7 @@ async def process_pending(conn: AsyncConnection) -> None:
     if request is None:
         return
 
+    # UPDATE를 INSERT보다 먼저: INSERT가 먼저면 FK 검사의 KEY SHARE가 hot row에 몰려 MultiXact 경합
     updated_coupon = await conn.execute(
         update(coupon)
         .where(coupon.c.id == request.coupon_id, coupon.c.total_quantity > coupon.c.issued_quantity)
