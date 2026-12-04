@@ -130,6 +130,38 @@ POST에서 동기 발급을 걷어내면 `issued_quantity`가 접수보다 늦�
 - POST의 중복 빠른 거절이 확인하는 대상: `coupon_issue` → `issue_request`. 에러 코드 `ALREADY_ISSUED`는 클라이언트 계약이라 유지한다.
 - 초과 발급의 최종 방어선이 POST의 조건부 UPDATE에서 워커의 조건부 UPDATE로 옮겨간다. Redis가 틀리면 POST는 202로 접수하고, 워커가 `sold_out`으로 처리한다.
 
+## 3. 측정: 큐 + 한 건씩, 인덱스 없음 (12-04)
+
+조건은 1과 같고, 워커 컨테이너(`cpus: 1` / 256m, 연결 1개, 순차 처리)가 추가됐다. 코드 `ba75ed8`, RATE 2000, **1회**. 결과 폴더 `20261204-160332-ba75ed8`.
+
+| | 기준 (1, 동기) | 큐 + 한 건씩 |
+|---|---|---|
+| 접수 처리량 | 약 995 req/s | 약 1328 req/s |
+| 접수 p50 / p95 / max | 0.96s / 1.9s / 5.6s | 22ms / 3.4s / 15.5s |
+| drain (k6 종료 후 pending이 0이 될 때까지) | - | 155s |
+| 발급 처리량 | 약 995/s | 약 220/s (40655 / (30 + 155)s) |
+
+`issue_rows=40655 sold_out=0 redis_stock=59345 sum=100000`이다. 불변식은 지켜졌다. CPU는 drain 중에 postgres 약 93%, 워커 약 10%, app 약 0%였다.
+
+- **접수는 기대대로다.** POST에서 hot row가 빠지면서 p50이 약 1s에서 22ms로 떨어졌다.
+- **발급이 느린 원인은 처리 로직이 아니라 pending을 찾는 조회다.** drain 막바지의 EXPLAIN 결과는 이렇다:
+  ```
+  Index Scan using issue_request_pkey
+    Filter: (status = 'pending'::text)
+    Rows Removed by Filter: 40018
+    Buffers: shared hit=39207
+  Execution Time: 6.691 ms
+  ```
+  `ORDER BY id`라서 PK 인덱스를 처음부터 읽는다. 앞쪽의 처리된 row를 heap에서 하나씩 확인하고 버린다. k번째 처리에서 k건을 건너뛰므로 전체 비용은 O(n²)이다. 한 row를 건너뛰는 비용은 약 0.17µs(6.67ms / 40018)이다. 그러면 Σk ≈ 40655² / 2 ≈ 8.3억 row × 0.17µs ≈ 138s이고, drain 155s와 비슷하다.
+- 테이블을 설계할 때 미뤘던 "워커용 partial index"가 필요하다는 게 측정으로 확인됐다.
+
+### 결정: pending partial index (12-04)
+
+| 방식 | 판단 |
+|---|---|
+| **A. `issue_request (id) WHERE status = 'pending'` partial index** | **채택.** pending만 인덱스에 들어 있어서, 첫 항목이 곧 답이다. 큐 테이블에서 흔히 쓰는 방식이다 |
+| B. 워커가 마지막으로 처리한 id를 기억 (`id > :last_id`) | 워커에 상태가 생기고, 재시작이나 다중 워커에서 깨진다 |
+
 ## 알게 된 것
 
 - 락 구간에서 비싼 것은 네트워크 왕복 자체보다 **app이 다음 명령을 보낼 때까지 기다리는 시간**이다. 부하가 걸리면 이벤트 루프에서 차례를 기다려야 해서, DB는 그동안 락을 쥔 채 논다. COMMIT 왕복까지 없애야(autocommit) 효과가 났다. 왕복을 하나만 줄이면(2a) 효과가 거의 없었다.

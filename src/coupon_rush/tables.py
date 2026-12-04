@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Index,
     Integer,
     MetaData,
     Table,
@@ -46,4 +47,9 @@ issue_request = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("coupon_id", "user_id", name="unique_issue_request_coupon_id_user_id"),
     CheckConstraint("status IN ('pending', 'issued', 'sold_out')", name="check_issue_request_status"),
+)
+Index(
+    "partial_index_issue_request_status_pending",
+    issue_request.c.id,
+    postgresql_where=issue_request.c.status == "pending",
 )
