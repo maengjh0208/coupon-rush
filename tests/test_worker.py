@@ -27,11 +27,6 @@ async def test_process_pending_marks_request_issued(test_engine, coupon_id):
     assert status == "issued"
 
 
-async def test_process_pending_does_nothing_when_no_pending(test_engine, coupon_id):
-    async with test_engine.begin() as conn:
-        await process_pending(conn)
-
-
 async def test_process_pending_creates_issue_row(test_engine, coupon_id):
     user_id = 7
     async with test_engine.begin() as conn:
@@ -83,3 +78,16 @@ async def test_process_pending_marks_sold_out_when_no_stock(test_engine, create_
 
         rows = (await conn.execute(select(coupon_issue))).all()
         assert rows == []
+
+
+async def test_process_pending_returns_false_when_no_pending(test_engine, coupon_id):
+    async with test_engine.begin() as conn:
+        assert await process_pending(conn) is False
+
+
+async def test_process_pending_returns_true_when_processed(test_engine, coupon_id):
+    async with test_engine.begin() as conn:
+        await conn.execute(insert(issue_request).values(coupon_id=coupon_id, user_id=7))
+
+    async with test_engine.begin() as conn:
+        assert await process_pending(conn) is True

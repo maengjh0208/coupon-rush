@@ -18,6 +18,19 @@ services:
       redis:
         condition: service_healthy
 
+  worker:
+    build: .
+    command: python -m coupon_rush.worker
+    volumes:
+      - .:/app
+    environment:
+      PYTHONUNBUFFERED: 1
+      DATABASE_URL: postgresql+asyncpg://coupon_rush:coupon_rush@postgres:5432/coupon_rush
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:18
     environment:
