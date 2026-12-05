@@ -162,6 +162,44 @@ POST에서 동기 발급을 걷어내면 `issued_quantity`가 접수보다 늦�
 | **A. `issue_request (id) WHERE status = 'pending'` partial index** | **채택.** pending만 인덱스에 들어 있어서, 첫 항목이 곧 답이다. 큐 테이블에서 흔히 쓰는 방식이다 |
 | B. 워커가 마지막으로 처리한 id를 기억 (`id > :last_id`) | 워커에 상태가 생기고, 재시작이나 다중 워커에서 깨진다 |
 
+## 4. 측정: 큐 + 한 건씩 + partial index (12-04)
+
+조건은 3과 같다. 코드 `1229961`, RATE 2000, 3회. 결과 폴더 `20261204-163137-1229961`. 이전 결과 폴더(1~3에 적은 것)는 12-04에 삭제했다. `bench-results/`는 git에 올리지 않으므로, 이 문서의 표가 남은 유일한 기록이다.
+
+| 회차 | 접수 처리량 | p50 | p95 | max | dropped | drain | 발급 row |
+|---|---|---|---|---|---|---|---|
+| 1 | 1450 req/s | 19.9ms | 3.26s | 14.9s | 15679 | 27s | 44324 |
+| 2 | 1429 req/s | 19.9ms | 3.24s | 16.7s | 16328 | 28s | 43673 |
+| 3 | 1469 req/s | 19.9ms | 3.13s | 14.7s | 15250 | 28s | 44750 |
+
+모든 회차에서 `sold_out=0`, `sum=100000`, HTTP 실패 0이다. CPU는 측정하지 않았다.
+
+| | 기준 (1, 동기) | 3 (인덱스 없음, 1회) | 4 (partial index) |
+|---|---|---|---|
+| 접수 처리량 | 약 995 req/s | 약 1328 | **약 1450** |
+| 접수 p50 | 약 1s | 22ms | **20ms** |
+| drain | - | 155s | **약 28s** |
+| 발급 처리량 (발급 row / (30 + drain)) | 약 995/s | 약 220/s | **약 760/s** |
+
+- **partial index로 drain이 155s에서 약 28s로 줄었다.** 워커가 bind 파라미터로 보내는 조회에서도 인덱스를 쓰고 있다. generic plan 걱정은 일어나지 않았다.
+- **접수는 약 1450에서 멈췄다.** 07 C와 20에서 본 app CPU 상한(2워커 / `cpus: 2`, 약 1450)과 같은 값이다. POST에서 hot row가 빠지면서 상한이 app CPU로 돌아간 것으로 보인다. CPU를 측정하지 않아서 확인한 것은 아니다. dropped 약 510/s, max 15s 꼬리는 처리 용량을 넘는 요청을 받아들일 때 생기는 줄이다 (2b, 20과 같은 모양).
+- **발급은 기준보다 느리다 (약 760 vs 995).** 워커 하나가 한 건마다 SELECT, UPDATE, INSERT, UPDATE, COMMIT을 순서대로 한다. 약 760/s는 한 건에 약 1.3ms다. 처리 시간이 아니라 왕복 지연이 상한을 정한다. 기준은 app 연결 여러 개가 동시에 처리했지만, 워커는 연결 하나다.
+- 다음 단계인 **배치**(트랜잭션 하나에 N건)는 이 왕복 비용을 N건이 나눠 내게 만든다.
+
+### 결정: 배치는 쿠폰 row를 잠그고 재고를 읽어 자른다 (12-04)
+
+배치 안에서 재고가 일부만 남은 경우(재고 30개에 100건)를 어떻게 판정할지 정했다.
+
+1. pending N건(100)을 id 순으로 가져와 쿠폰별로 묶는다.
+2. 쿠폰마다 `SELECT total_quantity, issued_quantity ... FOR NO KEY UPDATE`로 잠그고 읽는다.
+3. `remaining = total - issued`. 앞의 `remaining`건은 issued, 나머지는 sold_out이다.
+4. `issued_quantity += len(winners)`, coupon_issue를 한 번에 INSERT, status를 `id IN (...)`으로 한 번에 바꾼다.
+
+- **락 모드는 `FOR NO KEY UPDATE`다** (SQLAlchemy `with_for_update(key_share=True)`). POST의 `issue_request` INSERT는 FK 검사로 쿠폰 row에 `FOR KEY SHARE`를 건다. `FOR UPDATE`는 이와 충돌해서, 워커가 배치를 처리하는 동안 접수가 멈춘다. `FOR NO KEY UPDATE`는 호환된다. 테스트 DB에서 확인했다: `FOR UPDATE`를 쥔 동안 INSERT는 `lock timeout`, `FOR NO KEY UPDATE`에서는 바로 `INSERT 0 1`.
+- **`FOR SHARE`가 아닌 이유**: 읽은 뒤 같은 row를 UPDATE한다. `FOR SHARE`는 여럿이 동시에 쥘 수 있어서, 워커 두 개가 둘 다 같은 재고를 읽고 둘 다 쓰기로 올리려다 데드락이 난다 (테스트 DB에서 `deadlock detected` 확인). 지금은 워커가 하나지만, 최종 방어선은 워커 수와 상관없이 맞아야 한다.
+- 조건부 UPDATE(`WHERE total > issued`)는 1건씩만 판정할 수 있어서 쓰지 않는다. 락을 쥔 채 읽은 값으로 계산하므로 UPDATE에는 조건이 필요 없다.
+- 빈 리스트로 `execute(insert(t), [])`를 부르면 `INSERT ... DEFAULT VALUES`가 나가서 NOT NULL 위반이 난다. winners가 비면 INSERT를 건너뛴다.
+
 ## 알게 된 것
 
 - 락 구간에서 비싼 것은 네트워크 왕복 자체보다 **app이 다음 명령을 보낼 때까지 기다리는 시간**이다. 부하가 걸리면 이벤트 루프에서 차례를 기다려야 해서, DB는 그동안 락을 쥔 채 논다. COMMIT 왕복까지 없애야(autocommit) 효과가 났다. 왕복을 하나만 줄이면(2a) 효과가 거의 없었다.
