@@ -94,8 +94,6 @@ async def reserve_stock(redis: aioredis.Redis, key: str) -> AsyncIterator[None]:
 
     try:
         yield
-    except CouponSoldOut:
-        raise
     except BaseException:
         await redis.incr(key)
         raise
