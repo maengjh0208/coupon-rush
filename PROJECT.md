@@ -24,8 +24,10 @@ FastAPI 기반 선착순 쿠폰 발급 시스템. 동시성 제어 방식을 단
 
 | 메서드 | 경로 | 응답 |
 |---|---|---|
-| POST | `/coupons/{id}/issue` 바디 `{user_id}` | 202 접수 (발급 여부는 워커가 처리한 뒤 정해진다, [22](docs/specs_plans/22-hot-row-winners.md)) / 404 쿠폰 없음 / 409 + `code`(`NOT_STARTED`, `SOLD_OUT`, `ALREADY_ISSUED`) |
-| GET | `/users/{user_id}/issues` | 사용자의 발급 내역 |
+| POST | `/coupons/{id}/issue` 바디 `{user_id}` | 202 접수 / 404 쿠폰 없음 / 409 + `code`(`NOT_STARTED`, `SOLD_OUT`, `ALREADY_ISSUED`) |
+| GET | `/users/{user_id}/coupons/{coupon_id}/issue-request` | 200 `{status}` (`pending`, `issued`, `sold_out`) / 404 `ISSUE_REQUEST_NOT_FOUND` |
+
+202는 "발급됨"이 아니라 "접수됨"이다. 발급 여부는 워커가 처리한 뒤 정해지고, 클라이언트는 GET으로 상태를 확인한다 ([22](docs/specs_plans/22-hot-row-winners.md)).
 
 쿠폰 생성 API는 두지 않는다. 측정마다 초기화·시드 스크립트로 데이터를 준비한다.
 
@@ -34,14 +36,18 @@ FastAPI 기반 선착순 쿠폰 발급 시스템. 동시성 제어 방식을 단
 ```
 coupon(id, name, total_quantity, issued_quantity, starts_at)
 coupon_issue(id, coupon_id, user_id, issued_at)
+issue_request(id, coupon_id, user_id, status, created_at)   status: pending → issued | sold_out
 
 Redis
 coupon:{id}:stock    남은 재고 (redis_stock_key())
 ```
 
-`coupon_issue(coupon_id, user_id)` UNIQUE 제약으로 중복 발급을 막는다 (문제 5).
+`coupon_issue(coupon_id, user_id)`와 `issue_request(coupon_id, user_id)` UNIQUE 제약으로 중복을 막는다 (문제 5). `issue_request`에는 `status = 'pending'` partial index가 있어서 워커가 pending을 빠르게 찾는다 (문제 22).
 
-Redis `DECR`은 빠른 거절용이다 (문제 7). 수량의 최종 방어선은 DB의 `UPDATE coupon SET issued_quantity = issued_quantity + 1 WHERE issued_quantity < total_quantity`다 (문제 8). 순서는 쿠폰 조회(`starts_at <= now()`, 없으면 404, 시작 전이면 409 `NOT_STARTED`, 문제 15) → 중복 EXISTS → DECR → UPDATE → INSERT이고, UPDATE가 INSERT보다 먼저인 이유는 FK의 KEY SHARE 경합 때문이다 (07 A). `reserve_stock()`은 DECR과, 블록 안에서 예외가 났을 때의 INCR 되돌리기를 묶는다. 단 `CouponSoldOut`(DB가 매진으로 거절)은 되돌리지 않는다. Redis가 실제보다 많이 갖고 있었다는 뜻이라서, 거절될 때마다 줄어들어 스스로 맞춰진다.
+발급은 두 단계로 나뉜다 (문제 22).
+
+- **POST (접수)**: Redis 재고 GET으로 빠른 거절 → 쿠폰 조회(`starts_at <= now()`, 없으면 404, 시작 전이면 409 `NOT_STARTED`, 문제 15) → 재고 키가 없으면 DB의 접수 건수로 `SET NX` (문제 23) → 중복 EXISTS → DECR → `issue_request` INSERT(pending). `reserve_stock()`은 DECR과, 블록 안에서 예외가 났을 때의 INCR 되돌리기를 묶는다.
+- **워커 (발급)**: `worker.py`가 pending을 id 순으로 최대 `BATCH_SIZE`건 가져와 쿠폰별로 묶는다. 쿠폰 row를 `SELECT ... FOR NO KEY UPDATE`로 잠그고 남은 재고만큼 앞에서부터 issued, 나머지는 sold_out으로 처리한다. **수량의 최종 방어선은 이 잠금 SELECT다.** Redis는 빠른 거절용이다 (문제 7, 8). 락 모드를 `FOR NO KEY UPDATE`로 둔 이유는 POST INSERT의 FK 검사(KEY SHARE)를 막지 않기 위해서다. 쿠폰 UPDATE를 `coupon_issue` INSERT보다 먼저 하는 이유는 FK의 KEY SHARE 경합 때문이다 (07 A).
 
 에러 응답은 `AppError` 서브클래스의 클래스 속성(`status_code`, `code`)과 핸들러 하나로 만든다.
 
@@ -58,6 +64,7 @@ Redis `DECR`은 빠른 거절용이다 (문제 7). 수량의 최종 방어선은
 ```
 src/coupon_rush/main.py     FastAPI 앱, lifespan(엔진, Redis), get_conn, get_redis, reserve_stock, 엔드포인트
 src/coupon_rush/tables.py   SQLAlchemy Core 테이블 정의 (metadata)
+src/coupon_rush/worker.py   발급 워커: process_pending(배치 처리) + 폴링 루프 (compose 서비스 worker)
 tests/conftest.py           테스트 엔진(drop/create_all), redis(DB 1, flushdb), client(TRUNCATE + get_conn/get_redis override), create_coupon(DB row + Redis 재고 seed)
 scripts/reset_db.py         개발 DB 초기화 + 쿠폰 1개 시드
 experiments/                개념 확인용 일회성 실험 스크립트
